@@ -1,0 +1,3 @@
+#!/bin/sh
+# kept for the installer and older tools: setup now lives in sunshine-snapshot
+exec /usr/bin/env sunshine-snapshot setup "$@"

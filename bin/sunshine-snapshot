@@ -1,0 +1,204 @@
+#!/usr/bin/env bash
+# Sunshine OS restore points: ONE backend per system, chosen once and written down, then obeyed by every hook and tool.
+#   sunshine-snapshot status              the configured backend, whether it fits this system, how many restore points exist
+#   sunshine-snapshot check               exit 0 when the configured backend can really make a restore point, 3 when it cannot (reason printed)
+#   sunshine-snapshot list                show restore points
+#   sunshine-snapshot create ["text"]     make one now
+#   sunshine-snapshot delete ID           remove one (Snapper: number, Timeshift: name from the list)
+#   sunshine-snapshot changes A B         files changed between two points (Snapper only)
+#   sunshine-snapshot restore             open the graphical restore tool of the configured backend
+#   sunshine-snapshot setup [ROOT]        detect the file system of ROOT (default /), configure the matching tool, write the backend setting
+#   sunshine-snapshot backend             print the configured backend (snapper, timeshift or none)
+# Internal: hook pre|post (pacman), timeline (daily timer, Timeshift only).
+# The setting lives in /etc/sunshine/snapshots.conf:
+#   BACKEND=snapper|timeshift|none   written by `setup`; hooks never guess it from installed packages
+#   PRE_UPDATE=yes|no                restore point before package transactions
+#   KEEP_PRE=3                       Timeshift: how many "before update" points to keep
+#   ON_FAILURE=warn|abort            what a failed restore point does to a package transaction
+set -u
+cmd=${1:-list}; [ $# -gt 0 ] && shift
+R=${SUNSHINE_ROOT:-}                       # test seam: a fake root; empty on a real system
+CONF=$R/etc/sunshine/snapshots.conf
+SNAPPER_CFG=$R/etc/snapper/configs/root
+TS_JSON=$R/etc/timeshift/timeshift.json
+SNAPPAC_INI=$R/etc/snap-pac.ini
+LIVE_MARK=$R/run/archiso
+
+conf_get() { [ -f "$CONF" ] && sed -n "s/^$1=//p" "$CONF" | tail -1 | tr -d "\"' "; }
+conf_set() { # conf_set FILE KEY VALUE
+  mkdir -p "$(dirname "$1")"; touch "$1"
+  if grep -q "^$2=" "$1"; then sed -i "s|^$2=.*|$2=$3|" "$1"; else printf '%s=%s\n' "$2" "$3" >> "$1"; fi
+}
+BACKEND=$(conf_get BACKEND); PRE_UPDATE=$(conf_get PRE_UPDATE); KEEP_PRE=$(conf_get KEEP_PRE); ON_FAILURE=$(conf_get ON_FAILURE)
+PRE_UPDATE=${PRE_UPDATE:-yes}; KEEP_PRE=${KEEP_PRE:-3}; ON_FAILURE=${ON_FAILURE:-warn}
+case "$KEEP_PRE" in ''|*[!0-9]*) KEEP_PRE=3;; esac
+
+fs_of() { [ -n "${SUNSHINE_FS:-}" ] && { echo "$SUNSHINE_FS"; return; }; findmnt -no FSTYPE --target "${1:-/}" 2>/dev/null | head -1; }
+SU() { if [ "$(id -u)" -eq 0 ] || [ -n "$R" ]; then "$@"; else sudo "$@"; fi; }
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# why_not: prints why the configured backend cannot work here; prints nothing (and returns 0) when it can
+why_not() {
+  local fs; fs=$(fs_of /)
+  case "$BACKEND" in
+    snapper)
+      [ "$fs" = btrfs ] || { echo "Snapper is configured but the system is on $fs, not btrfs"; return 1; }
+      have snapper || { echo "Snapper is configured but not installed"; return 1; }
+      [ -e "$SNAPPER_CFG" ] || { echo "Snapper has no configuration for / (run: sudo sunshine-snapshot setup)"; return 1; } ;;
+    timeshift)
+      have timeshift || { echo "Timeshift is configured but not installed"; return 1; }
+      [ -e "$TS_JSON" ] || { echo "Timeshift has no configuration (run: sudo sunshine-snapshot setup)"; return 1; }
+      if grep -q '"btrfs_mode"[[:space:]]*:[[:space:]]*"true"' "$TS_JSON"; then
+        [ "$fs" = btrfs ] || { echo "Timeshift is in btrfs mode but the system is on $fs"; return 1; }
+        echo "Timeshift in btrfs mode is not supported by Sunshine; use Snapper on btrfs"; return 1
+      fi
+      case "$fs" in ext4|ext3|xfs|f2fs|jfs) ;; btrfs) echo "the system is on btrfs: Sunshine uses Snapper there (run: sudo sunshine-snapshot setup)"; return 1;; *) echo "Timeshift (rsync) is not validated for $fs"; return 1;; esac ;;
+    none) echo "restore points are switched off for this system"; return 1 ;;
+    '') echo "no restore-point backend is configured yet (run: sudo sunshine-snapshot setup)"; return 1 ;;
+    *) echo "unknown backend '$BACKEND' in $CONF"; return 1 ;;
+  esac
+  return 0
+}
+need() { local r; r=$(why_not) || { echo "$r" >&2; exit 3; }; }
+S() { SU snapper -c root "$@"; }
+T() { SU timeshift --scripted "$@"; }
+ts_names() { SU timeshift --list --scripted 2>/dev/null | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2}'; }
+count() {
+  case "$BACKEND" in
+    snapper) S --csvout list --columns number 2>/dev/null | grep -c '^[1-9]' ;;
+    timeshift) ts_names | wc -l ;;
+    *) echo 0 ;;
+  esac
+}
+
+# ---------------------------------------------------------------- setup (installer and doctor)
+write_timeshift_json() { # root uuid
+  mkdir -p "$1/etc/timeshift"
+  [ -f "$1/etc/timeshift/timeshift.json" ] && return 0
+  cat > "$1/etc/timeshift/timeshift.json" <<JSON
+{
+  "backup_device_uuid" : "$2", "parent_device_uuid" : "", "do_first_run" : "false", "btrfs_mode" : "false",
+  "include_btrfs_home_for_backup" : "false", "include_btrfs_home_for_restore" : "false", "stop_cron_emails" : "true",
+  "schedule_monthly" : "false", "schedule_weekly" : "false", "schedule_daily" : "false", "schedule_hourly" : "false", "schedule_boot" : "false",
+  "count_monthly" : "0", "count_weekly" : "0", "count_daily" : "3", "count_hourly" : "0", "count_boot" : "0",
+  "snapshot_size" : "0", "snapshot_count" : "0", "date_format" : "%Y-%m-%d %H:%M:%S",
+  "exclude" : [ "/var/cache/**", "/var/tmp/**", "/home/**", "/root/**" ], "exclude-apps" : []
+}
+JSON
+}
+snappac_enable() { # root yes|no : snap-pac must only act when Snapper is the configured backend
+  local ini=$1/etc/snap-pac.ini
+  [ -d "$1/etc" ] || return 0
+  if [ "$2" = no ]; then printf '# written by sunshine-snapshot: the backend of this system is not Snapper\n[root]\nsnapshot = False\n' > "$ini"
+  elif [ -f "$ini" ] && grep -q 'written by sunshine-snapshot' "$ini"; then rm -f "$ini"; fi
+}
+setup() {
+  local root=${1:-/} fs backend conf CH
+  root=${root%/}; [ -z "$root" ] && root=$R
+  conf=$root/etc/sunshine/snapshots.conf
+  fs=$(fs_of "${root:-/}")
+  CH() { if [ -z "$root" ] || [ -n "$R" ]; then "$@"; else chroot "$root" "$@"; fi; }
+  case "$fs" in btrfs) backend=snapper;; ext4|ext3|xfs|f2fs|jfs) backend=timeshift;; *) backend=none;; esac
+  if [ "$backend" = snapper ]; then
+    if [ ! -x "$root/usr/bin/snapper" ] && ! { [ -n "$R" ] && have snapper; }; then echo "snapshots: snapper is not installed: restore points stay off" >&2; backend=none
+    else
+      if [ -n "$root" ] && [ -z "$R" ]; then for d in proc sys dev; do mountpoint -q "$root/$d" || mount --rbind "/$d" "$root/$d" 2>/dev/null; done; fi
+      if [ ! -e "$root/etc/snapper/configs/root" ]; then
+        [ -d "$root/.snapshots" ] && ! btrfs subvolume show "$root/.snapshots" >/dev/null 2>&1 && rmdir "$root/.snapshots" 2>/dev/null
+        CH snapper --no-dbus -c root create-config / || { echo "snapshots: snapper create-config failed: restore points stay off" >&2; backend=none; }
+      fi
+      if [ "$backend" = snapper ]; then
+        CH snapper --no-dbus -c root set-config TIMELINE_CREATE=yes TIMELINE_CLEANUP=yes NUMBER_CLEANUP=yes NUMBER_LIMIT=8 NUMBER_LIMIT_IMPORTANT=4 \
+          TIMELINE_LIMIT_HOURLY=3 TIMELINE_LIMIT_DAILY=3 TIMELINE_LIMIT_WEEKLY=1 TIMELINE_LIMIT_MONTHLY=0 TIMELINE_LIMIT_YEARLY=0 SPACE_LIMIT=0.2 || true
+        CH systemctl enable snapper-timeline.timer snapper-cleanup.timer grub-btrfsd.service sunshine-first-snapshot.service >/dev/null 2>&1 || true
+        CH systemctl disable sunshine-timeshift.timer >/dev/null 2>&1 || true
+        local c=$root/etc/mkinitcpio.conf.d/sunshine.conf
+        if [ -f "$c" ] && [ -e "$root/usr/lib/initcpio/install/grub-btrfs-overlayfs" ] && ! grep -q grub-btrfs-overlayfs "$c"; then
+          sed -i 's/^\(HOOKS=(.*\))/\1 grub-btrfs-overlayfs)/' "$c"
+        fi
+        [ -f "$root/etc/default/grub-btrfs/config" ] && sed -i 's|^#\?GRUB_BTRFS_SUBMENUNAME=.*|GRUB_BTRFS_SUBMENUNAME="Sunshine OS snapshots"|' "$root/etc/default/grub-btrfs/config"
+      fi
+    fi
+  elif [ "$backend" = timeshift ]; then
+    if [ ! -x "$root/usr/bin/timeshift" ] && ! { [ -n "$R" ] && have timeshift; }; then echo "snapshots: timeshift is not installed: restore points stay off" >&2; backend=none
+    else
+      local src uuid
+      src=$(findmnt -no SOURCE --target "${root:-/}" 2>/dev/null | head -1); src=${src%%\[*}
+      uuid=${SUNSHINE_UUID:-$(blkid -s UUID -o value "$src" 2>/dev/null)}
+      if [ -z "$uuid" ]; then echo "snapshots: cannot find the UUID of the root device: restore points stay off" >&2; backend=none
+      else
+        write_timeshift_json "$root" "$uuid"
+        CH systemctl enable sunshine-timeshift.timer >/dev/null 2>&1 || true
+      fi
+    fi
+  else
+    echo "snapshots: no supported restore-point tool for $fs: restore points stay off" >&2
+  fi
+  conf_set "$conf" BACKEND "$backend"
+  grep -q '^PRE_UPDATE=' "$conf" || conf_set "$conf" PRE_UPDATE yes
+  grep -q '^ON_FAILURE=' "$conf" || conf_set "$conf" ON_FAILURE warn
+  snappac_enable "$root" "$([ "$backend" = snapper ] && echo yes || echo no)"
+  echo "snapshots: backend=$backend (file system: $fs)"
+  if [ -z "$root" ] && [ -z "$R" ] && [ "$backend" = snapper ]; then
+    ls /.snapshots/*/info.xml >/dev/null 2>&1 || snapper -c root create -d "Restore point (setup)" >/dev/null 2>&1
+    systemctl start grub-btrfsd.service >/dev/null 2>&1 || true
+    command -v grub-mkconfig >/dev/null && [ -d /boot/grub ] && grub-mkconfig -o /boot/grub/grub.cfg >/dev/null 2>&1
+  fi
+  [ "$backend" != none ]
+}
+
+# ---------------------------------------------------------------- pacman hooks
+fail_hook() { # message
+  if [ "$ON_FAILURE" = abort ]; then echo "restore point FAILED: $1. The transaction is stopped (ON_FAILURE=abort in $CONF)." >&2; exit 1; fi
+  echo "restore point NOT made: $1. Continuing without it (ON_FAILURE=warn)." >&2; exit 0
+}
+snappac_present() { [ -e "$R/usr/share/libalpm/hooks/05-snap-pac-pre.hook" ]; }
+hook() { # pre|post
+  local phase=${1:-pre} r
+  [ -e "$LIVE_MARK" ] && exit 0
+  [ "$PRE_UPDATE" = yes ] || exit 0
+  case "$BACKEND" in none|'') exit 0;; esac       # nothing configured: stay silent, claim nothing
+  r=$(why_not) || fail_hook "$r"
+  case "$BACKEND" in
+    snapper)
+      snappac_present && exit 0                    # snap-pac makes the paired pre/post points; never make a second set
+      if [ "$phase" = pre ]; then
+        n=$(S create -t pre -c number -p -d "Before update (pacman)" 2>/dev/null) || fail_hook "snapper could not create a snapshot"
+        mkdir -p "$R/run/sunshine"; echo "$n" > "$R/run/sunshine/snapper-pre"
+      elif [ -s "$R/run/sunshine/snapper-pre" ]; then
+        S create -t post --pre-number "$(cat "$R/run/sunshine/snapper-pre")" -c number -d "After update (pacman)" >/dev/null 2>&1 || echo "post-update snapshot could not be made" >&2
+        rm -f "$R/run/sunshine/snapper-pre"
+      fi ;;
+    timeshift)
+      [ "$phase" = pre ] || exit 0
+      echo "Making a restore point before the update (the first one can take a few minutes)..."
+      T --create --comments "Before update (pacman)" --tags O >/dev/null 2>&1 || fail_hook "timeshift could not create a snapshot"
+      echo "Restore point created."
+      SU timeshift --list --scripted 2>/dev/null | grep 'Before update (pacman)' | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2}' | sort | head -n "-$KEEP_PRE" |
+        while read -r old; do T --delete --snapshot "$old" >/dev/null 2>&1 || echo "old restore point $old could not be removed" >&2; done ;;
+  esac
+  exit 0
+}
+
+case "$cmd" in
+  backend) echo "${BACKEND:-unconfigured}" ;;
+  check) r=$(why_not) && { echo "ok: $BACKEND"; exit 0; }; echo "$r"; exit 3 ;;
+  status)
+    echo "File system: $(fs_of /)   backend: ${BACKEND:-unconfigured}   before updates: $PRE_UPDATE   on failure: $ON_FAILURE"
+    if r=$(why_not); then echo "Ready: yes ($(count) restore points)"; else echo "Ready: no - $r"; exit 3; fi ;;
+  list) need; if [ "$BACKEND" = snapper ]; then S list; else T --list; fi ;;
+  create) need
+    if [ "$BACKEND" = snapper ]; then S create -c number -d "${*:-Manual restore point}"; else T --create --comments "${*:-Manual restore point}" --tags O; fi && echo "Restore point created." ;;
+  delete) need; [ -n "${1:-}" ] || { echo "usage: sunshine-snapshot delete ID"; exit 2; }
+    if [ "$BACKEND" = snapper ]; then case "$1" in *[!0-9-]*) echo "not a snapshot number: $1" >&2; exit 2;; esac; S delete "$1"; else T --delete --snapshot "$1"; fi && echo "Deleted." ;;
+  changes) need; [ "$BACKEND" = snapper ] || { echo "Comparing restore points needs Snapper."; exit 1; }
+    [ $# -eq 2 ] || { echo "usage: sunshine-snapshot changes A B"; exit 2; }; S status "$1..$2" ;;
+  restore) need; if [ "$BACKEND" = snapper ]; then exec btrfs-assistant-launcher; else exec timeshift-launcher; fi ;;
+  setup) setup "${1:-/}" ;;
+  hook|pre-hook) [ "$cmd" = pre-hook ] && set -- pre; hook "${1:-pre}" ;;
+  timeline)
+    [ "$BACKEND" = timeshift ] || exit 0; why_not >/dev/null || exit 0
+    c="Daily restore point"; [ -z "$(ts_names)" ] && c="Fresh install"
+    T --create --comments "$c" --tags D ;;
+  *) sed -n 2,19p "$0"; exit 2 ;;
+esac

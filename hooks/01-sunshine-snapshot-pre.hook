@@ -1,0 +1,12 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Type = Package
+Target = *
+
+[Action]
+Description = Restore point before the transaction (backend from /etc/sunshine/snapshots.conf)...
+When = PreTransaction
+Exec = /usr/bin/sunshine-snapshot hook pre
+AbortOnFail

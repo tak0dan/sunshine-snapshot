@@ -1,0 +1,11 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Type = Package
+Target = *
+
+[Action]
+Description = Restore point after the transaction...
+When = PostTransaction
+Exec = /usr/bin/sunshine-snapshot hook post
