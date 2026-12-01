@@ -9,6 +9,7 @@
 #   sunshine-snapshot restore             open the graphical restore tool of the configured backend
 #   sunshine-snapshot setup [ROOT]        detect the file system of ROOT (default /), configure the matching tool, write the backend setting
 #   sunshine-snapshot backend             print the configured backend (snapper, timeshift or none)
+#   sunshine-snapshot reconcile           fix a saved choice that cannot belong to this file system (also done before every update)
 # Internal: hook pre|post (pacman), timeline (daily timer, Timeshift only).
 # The setting lives in /etc/sunshine/snapshots.conf:
 #   BACKEND=snapper|timeshift|none   written by `setup`; hooks never guess it from installed packages
@@ -60,6 +61,25 @@ why_not() {
   return 0
 }
 need() { local r; r=$(why_not) || { echo "$r" >&2; exit 3; }; }
+
+# The saved choice is only valid for the file system it was made on. A copied, converted or restored system can carry the other one:
+# Snapper only works on btrfs, and Sunshine does not use Timeshift there.
+mismatched() {
+  local fs; fs=$(fs_of "${1:-/}")
+  case "$BACKEND:$fs" in
+    snapper:btrfs|timeshift:ext4|timeshift:ext3|timeshift:xfs|timeshift:f2fs|timeshift:jfs) return 1 ;;
+    snapper:?*|timeshift:?*) return 0 ;;
+  esac
+  return 1
+}
+# Re-runs the setup when the saved choice cannot belong to this file system. "none" (switched off by the person) is respected.
+reconcile() {
+  [ -e "$LIVE_MARK" ] && return 0
+  mismatched / || return 0
+  echo "restore points: '$BACKEND' was configured but the system is on $(fs_of /): configuring the right tool" >&2
+  setup / >&2
+  BACKEND=$(conf_get BACKEND)
+}
 S() { SU snapper -c root "$@"; }
 T() { SU timeshift --scripted "$@"; }
 ts_names() { SU timeshift --list --scripted 2>/dev/null | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2}'; }
@@ -134,6 +154,9 @@ setup() {
   else
     echo "snapshots: no supported restore-point tool for $fs: restore points stay off" >&2
   fi
+  # switch off what belongs to the tool that is not used: its timers would keep running it on the wrong file system
+  if [ "$backend" != snapper ]; then CH systemctl disable --now snapper-timeline.timer snapper-cleanup.timer grub-btrfsd.service sunshine-first-snapshot.service >/dev/null 2>&1 || true; fi
+  if [ "$backend" != timeshift ]; then CH systemctl disable --now sunshine-timeshift.timer >/dev/null 2>&1 || true; fi
   conf_set "$conf" BACKEND "$backend"
   grep -q '^PRE_UPDATE=' "$conf" || conf_set "$conf" PRE_UPDATE yes
   grep -q '^ON_FAILURE=' "$conf" || conf_set "$conf" ON_FAILURE warn
@@ -156,6 +179,7 @@ snappac_present() { [ -e "$R/usr/share/libalpm/hooks/05-snap-pac-pre.hook" ]; }
 hook() { # pre|post
   local phase=${1:-pre} r
   [ -e "$LIVE_MARK" ] && exit 0
+  [ "$phase" != pre ] || reconcile
   [ "$PRE_UPDATE" = yes ] || exit 0
   case "$BACKEND" in none|'') exit 0;; esac       # nothing configured: stay silent, claim nothing
   r=$(why_not) || fail_hook "$r"
@@ -194,6 +218,7 @@ case "$cmd" in
   changes) need; [ "$BACKEND" = snapper ] || { echo "Comparing restore points needs Snapper."; exit 1; }
     [ $# -eq 2 ] || { echo "usage: sunshine-snapshot changes A B"; exit 2; }; S status "$1..$2" ;;
   restore) need; if [ "$BACKEND" = snapper ]; then exec btrfs-assistant-launcher; else exec timeshift-launcher; fi ;;
+  reconcile) reconcile ;;
   setup) setup "${1:-/}" ;;
   hook|pre-hook) [ "$cmd" = pre-hook ] && set -- pre; hook "${1:-pre}" ;;
   timeline)

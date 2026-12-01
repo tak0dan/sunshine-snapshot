@@ -44,4 +44,20 @@ printf 'BACKEND=timeshift\n' > "$W/root/etc/sunshine/snapshots.conf"; mkdir -p "
 new; FS=zfs run setup; check "zfs -> none" grep -qx BACKEND=none "$W/root/etc/sunshine/snapshots.conf"; : > "$W/log"; FS=zfs run hook pre; check "none: hook quiet" bash -c "[ ! -s $W/log ]"
 new; FS=btrfs run setup; mkdir -p "$W/root/run/archiso"; : > "$W/log"; FS=btrfs run hook pre; check "live session: hook does nothing" bash -c "[ ! -s $W/log ]"
 new; printf 'BACKEND=snapper\n' > "$W/root/etc/sunshine/snapshots.conf"; mkdir -p "$W/root/etc/snapper/configs"; : > "$W/root/etc/snapper/configs/root"; FS=btrfs run delete '1;rm -rf /'; check "delete rejects non-numbers" [ $? = 2 ]
+# a saved choice from another file system is corrected before it can act (the two reported bugs)
+new; printf 'BACKEND=snapper\nPRE_UPDATE=yes\n' > "$W/root/etc/sunshine/snapshots.conf"; : > "$W/log"; FS=ext4 run hook pre
+check "ext4 with snapper saved: switches to timeshift" grep -qx BACKEND=timeshift "$W/root/etc/sunshine/snapshots.conf"
+check "ext4: snapper never makes a snapshot" bash -c "! grep -q 'snapper.*create' $W/log"
+check "ext4: timeshift makes it" grep -q -- 'timeshift.*--create' "$W/log"
+check "ext4: snapper timers switched off" grep -q 'systemctl disable --now snapper-timeline.timer' "$W/log"
+check "ext4: snap-pac told to stay quiet" grep -q 'snapshot = False' "$W/root/etc/snap-pac.ini"
+new; printf 'BACKEND=timeshift\nPRE_UPDATE=yes\n' > "$W/root/etc/sunshine/snapshots.conf"; : > "$W/log"; FS=btrfs run hook pre
+check "btrfs with timeshift saved: switches to snapper" grep -qx BACKEND=snapper "$W/root/etc/sunshine/snapshots.conf"
+check "btrfs: timeshift makes nothing" bash -c "! grep -q -- 'timeshift.*--create' $W/log"
+check "btrfs: timeshift timer switched off" grep -q 'systemctl disable --now sunshine-timeshift.timer' "$W/log"
+new; printf 'BACKEND=none\n' > "$W/root/etc/sunshine/snapshots.conf"; : > "$W/log"; FS=ext4 run reconcile
+check "switched off by the person stays off" bash -c "grep -qx BACKEND=none $W/root/etc/sunshine/snapshots.conf && [ ! -s $W/log ]"
+new; printf 'BACKEND=snapper\n' > "$W/root/etc/sunshine/snapshots.conf"; mkdir -p "$W/root/run/archiso"; : > "$W/log"; FS=ext4 run reconcile
+check "live session: nothing is reconfigured" bash -c "[ ! -s $W/log ]"
+
 echo "passed $pass, failed $fail"; [ $fail = 0 ]
