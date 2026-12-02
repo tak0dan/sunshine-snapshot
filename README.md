@@ -1,5 +1,7 @@
 # sunshine-snapshot
 
+Current version: 0.1.1.
+
 Restore points for Sunshine OS with **one backend per system**. The backend (`snapper` on btrfs, `timeshift` in rsync mode on ext4, xfs, f2fs
 and jfs, or `none`) is chosen once by `sunshine-snapshot setup` (the installer runs it), written to `/etc/sunshine/snapshots.conf`, and obeyed
 by every hook and tool. Nothing guesses from the installed packages, and both backends are never used for the same transaction.
@@ -34,3 +36,7 @@ Guarantees:
 by pacman, and Sunshine does not replace them.
 
 Tests (no root needed, nothing outside a temporary directory is touched): `tests/run.sh`
+
+## Licence
+
+Code: GPL-3.0-or-later, see [LICENSE](LICENSE).
