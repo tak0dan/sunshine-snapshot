@@ -1,6 +1,6 @@
 # Maintainer: tak0dan
 pkgname=sunshine-snapshot
-pkgver=0.1.1
+pkgver=0.1.2
 pkgrel=1
 pkgdesc="Restore points for Sunshine OS: one configured backend (Snapper or Timeshift), obeyed by every pacman hook"
 arch=('any')
