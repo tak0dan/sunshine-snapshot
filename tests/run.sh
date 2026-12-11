@@ -44,6 +44,13 @@ printf 'BACKEND=timeshift\n' > "$W/root/etc/sunshine/snapshots.conf"; mkdir -p "
 new; FS=zfs run setup; check "zfs -> none" grep -qx BACKEND=none "$W/root/etc/sunshine/snapshots.conf"; : > "$W/log"; FS=zfs run hook pre; check "none: hook quiet" bash -c "[ ! -s $W/log ]"
 new; FS=btrfs run setup; mkdir -p "$W/root/run/archiso"; : > "$W/log"; FS=btrfs run hook pre; check "live session: hook does nothing" bash -c "[ ! -s $W/log ]"
 new; printf 'BACKEND=snapper\n' > "$W/root/etc/sunshine/snapshots.conf"; mkdir -p "$W/root/etc/snapper/configs"; : > "$W/root/etc/snapper/configs/root"; FS=btrfs run delete '1;rm -rf /'; check "delete rejects non-numbers" [ $? = 2 ]
+# config values allow inline comments outside quotes and trailing whitespace
+new; printf 'BACKEND=none\n' > "$W/root/etc/sunshine/snapshots.conf"; run backend; check "plain config value" grep -qx none "$W/out"
+printf 'BACKEND=none   # configured off\n' > "$W/root/etc/sunshine/snapshots.conf"; run backend; check "inline config comment" grep -qx none "$W/out"
+printf 'BACKEND="none #inside"\n' > "$W/root/etc/sunshine/snapshots.conf"; run backend; check "hash inside quotes is kept" grep -qx 'none#inside' "$W/out"
+printf 'BACKEND=none \t\n' > "$W/root/etc/sunshine/snapshots.conf"; run backend; check "trailing whitespace is removed" grep -qx none "$W/out"
+printf '# comment only\n\n' > "$W/root/etc/sunshine/snapshots.conf"; run backend; check "comment-only line ignored" grep -qx unconfigured "$W/out"
+new; run backend; check "missing config file is unconfigured" grep -qx unconfigured "$W/out"
 # a saved choice from another file system is corrected before it can act (the two reported bugs)
 new; printf 'BACKEND=snapper\nPRE_UPDATE=yes\n' > "$W/root/etc/sunshine/snapshots.conf"; : > "$W/log"; FS=ext4 run hook pre
 check "ext4 with snapper saved: switches to timeshift" grep -qx BACKEND=timeshift "$W/root/etc/sunshine/snapshots.conf"

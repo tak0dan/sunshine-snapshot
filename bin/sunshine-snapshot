@@ -26,7 +26,30 @@ TS_JSON=$R/etc/timeshift/timeshift.json
 SNAPPAC_INI=$R/etc/snap-pac.ini
 LIVE_MARK=$R/run/archiso
 
-conf_get() { [ -f "$CONF" ] && sed -n "s/^$1=//p" "$CONF" | tail -1 | tr -d "\"' "; }
+conf_get() {
+  [ -f "$CONF" ] || return 0
+  awk -v key="$1" '
+    index($0, key "=") == 1 {
+      line = $0
+      quote = ""
+      for (i = 1; i <= length(line); i++) {
+        char = substr(line, i, 1)
+        if (quote != "") {
+          if (char == quote) quote = ""
+          continue
+        }
+        if (char == "\"" || char == sprintf("%c", 39)) {
+          quote = char
+        } else if (char == "#" && i > 1 && substr(line, i - 1, 1) ~ /[[:space:]]/) {
+          line = substr(line, 1, i - 1)
+          break
+        }
+      }
+      sub(/[[:space:]]+$/, "", line)
+      print substr(line, length(key) + 2)
+    }
+  ' "$CONF" | tail -1 | tr -d "\"' "
+}
 conf_set() { # conf_set FILE KEY VALUE
   mkdir -p "$(dirname "$1")"; touch "$1"
   if grep -q "^$2=" "$1"; then sed -i "s|^$2=.*|$2=$3|" "$1"; else printf '%s=%s\n' "$2" "$3" >> "$1"; fi
