@@ -228,7 +228,7 @@ snapper_policy() {   # prints KEY=VALUE lines
     printf '%s=%s\n' "$k" "$v"
   done
 }
-tune() {   # tune [--check]: exit 0 when Snapper already follows the policy, 1 when it differs (and, without --check, was changed)
+tune() {   # tune [--check]: --check: exit 0 when Snapper follows the policy, 1 when it differs; otherwise the values are set and the exit status is snapper's
   [ -e "$SNAPPER_CFG" ] || { echo "snapper is not configured for /"; return 2; }
   local kv k v now differ=() 
   while IFS= read -r kv; do
@@ -240,7 +240,7 @@ tune() {   # tune [--check]: exit 0 when Snapper already follows the policy, 1 w
   printf '%s\n' "${differ[@]}"
   [ "${1:-}" = --check ] && return 1
   is_root || { echo "snapshots: tune needs root" >&2; return 1; }
-  snapper --no-dbus -c root set-config "${differ[@]}" && return 1 || return 3
+  snapper --no-dbus -c root set-config "${differ[@]}"
 }
 setup() {
   local root=${1:-/} fs backend conf CH u units
