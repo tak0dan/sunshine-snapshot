@@ -1,0 +1,6 @@
+# Systems that already have restore points get the same limits as new ones: few of them, cleaned up, a short boot menu.
+post_install() { post_upgrade; }
+post_upgrade() {
+  [ -e /etc/snapper/configs/root ] || return 0
+  /usr/bin/sunshine-snapshot tune >/dev/null 2>&1 || true
+}

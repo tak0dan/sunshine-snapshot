@@ -122,4 +122,16 @@ new; saved snapper; SUNSHINE_ROOT= SUNSHINE_EUID=1000 SUNSHINE_FS=ext4 PATH=$W/b
 # a number left by an interrupted transaction is not reused
 new; FS=btrfs run setup; mkdir -p "$W/root/run/sunshine"; echo 3 > "$W/root/run/sunshine/snapper-pre"; : > "$W/fail"; FS=btrfs run hook pre; check "stale pre number dropped" [ ! -e "$W/root/run/sunshine/snapper-pre" ]
 
+# Garuda's limits: set at setup, found and corrected later, and a system that follows them is left alone
+new; FS=btrfs run setup; check "setup sets Garuda's limits" bash -c "grep -q 'set-config.*NUMBER_LIMIT=10' $W/log && grep -q 'TIMELINE_CREATE=no' $W/log"
+printf 'NUMBER_LIMIT="8"\nTIMELINE_CREATE="yes"\n' > "$W/root/etc/snapper/configs/root"
+FS=btrfs run tune --check; check "tune --check reports a difference" [ $? = 1 ]
+: > "$W/log"; FS=btrfs run tune; check "tune changes it" grep -q 'set-config.*NUMBER_LIMIT=10' "$W/log"
+snapper_conf() { mkdir -p "$W/root/etc/snapper/config-templates"; printf 'NUMBER_LIMIT="7"\n' > "$W/root/etc/snapper/config-templates/garuda"; }
+snapper_conf; : > "$W/log"; FS=btrfs run tune; check "the Garuda template wins over the built-in numbers" grep -q 'NUMBER_LIMIT=7' "$W/log"
+( cd "$W/root/etc/snapper" && rm -rf config-templates; ); FS=btrfs run tune >/dev/null 2>&1
+policy=$(SUNSHINE_ROOT="$W/root" bash -c ". <(sed -n '/^snapper_policy() {/,/^}/p' $S); R=\$SUNSHINE_ROOT; snapper_policy" 2>/dev/null | tr '\n' ' ')
+printf '%s' "$policy" | tr ' ' '\n' | sed 's/^\(.*\)=\(.*\)$/\1="\2"/' > "$W/root/etc/snapper/configs/root"
+FS=btrfs run tune --check >/dev/null; check "a system that follows the limits is left alone" [ $? = 0 ]
+
 echo "passed $pass, failed $fail"; [ $fail = 0 ]

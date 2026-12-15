@@ -40,3 +40,15 @@ Tests (no root needed, nothing outside a temporary directory is touched): `tests
 ## Licence
 
 Code: GPL-3.0-or-later, see [LICENSE](LICENSE).
+
+## Few restore points, a short boot menu (0.2.0)
+
+Garuda's way. Every restore point adds one GRUB entry per kernel and per initramfs, so a system with four kernels and fallback images shows
+eight entries per restore point, and GRUB loads a menu of hundreds of entries badly. Two things keep it short:
+
+- **Snapper's limits** follow Garuda's template (`/etc/snapper/config-templates/garuda` when `snapper-support` is installed, the same numbers
+  otherwise): ten numbered restore points, five important ones, a few hourly and daily ones, no timeline of its own, all cleaned up.
+  `sunshine-snapshot setup` sets them, `sunshine-snapshot tune` brings an existing system there (`tune --check` only reports), and the package
+  runs it when it is installed or updated. Restore points made without a clean-up tag are never removed by Snapper: tools that make one must
+  say `-c number`.
+- **`GRUB_BTRFS_LIMIT="10"`** (`/etc/default/grub-btrfs/config.d/30-sunshine-limit.cfg`, yours to edit): the menu lists the newest ten.

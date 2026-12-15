@@ -10,6 +10,7 @@
 #   sunshine-snapshot setup [ROOT]        detect the file system of ROOT (default /), configure the matching tool, write the backend setting
 #   sunshine-snapshot backend             print the configured backend (snapper, timeshift or none)
 #   sunshine-snapshot reconcile           fix a saved choice that cannot belong to this file system (also done before every update)
+#   sunshine-snapshot tune [--check]      bring the Snapper limits to Garuda's (few, cleaned up, so the boot menu stays short); --check only reports
 # Internal: hook pre|post (pacman), timeline (daily timer, Timeshift only).
 # The setting lives in /etc/sunshine/snapshots.conf:
 #   BACKEND=snapper|timeshift|none   written by `setup`; hooks never guess it from installed packages
@@ -213,6 +214,34 @@ snappac_enable() { # root yes|no : snap-pac must only act when Snapper is the co
     if [ -f "$orig" ]; then mv -f "$orig" "$ini"; else rm -f "$ini"; fi
   fi
 }
+# Garuda's way: pre/post snapshots and a few hourly/daily ones, all cleaned up, no timeline of its own. The values are read from
+# Garuda's own template when snapper-support is installed (so they follow it), and are the same numbers otherwise.
+snapper_policy() {   # prints KEY=VALUE lines
+  local t=$R/etc/snapper/config-templates/garuda k v
+  for k in NUMBER_CLEANUP NUMBER_LIMIT NUMBER_LIMIT_IMPORTANT TIMELINE_CREATE TIMELINE_CLEANUP TIMELINE_LIMIT_HOURLY TIMELINE_LIMIT_DAILY \
+           TIMELINE_LIMIT_WEEKLY TIMELINE_LIMIT_MONTHLY TIMELINE_LIMIT_YEARLY SPACE_LIMIT FREE_LIMIT EMPTY_PRE_POST_CLEANUP; do
+    v=$(sed -n "s/^$k=\"\{0,1\}\([^\"]*\)\"\{0,1\}\$/\1/p" "$t" 2>/dev/null | tail -1)
+    [ -n "$v" ] || case $k in
+      NUMBER_CLEANUP|TIMELINE_CLEANUP|EMPTY_PRE_POST_CLEANUP) v=yes;; NUMBER_LIMIT) v=10;; NUMBER_LIMIT_IMPORTANT) v=5;; TIMELINE_CREATE) v=no;;
+      TIMELINE_LIMIT_HOURLY) v=5;; TIMELINE_LIMIT_DAILY) v=7;; TIMELINE_LIMIT_WEEKLY|TIMELINE_LIMIT_MONTHLY|TIMELINE_LIMIT_YEARLY) v=0;;
+      SPACE_LIMIT) v=0.5;; FREE_LIMIT) v=0.2;; esac
+    printf '%s=%s\n' "$k" "$v"
+  done
+}
+tune() {   # tune [--check]: exit 0 when Snapper already follows the policy, 1 when it differs (and, without --check, was changed)
+  [ -e "$SNAPPER_CFG" ] || { echo "snapper is not configured for /"; return 2; }
+  local kv k v now differ=() 
+  while IFS= read -r kv; do
+    k=${kv%%=*}; v=${kv#*=}
+    now=$(sed -n "s/^$k=\"\{0,1\}\([^\"]*\)\"\{0,1\}\$/\1/p" "$SNAPPER_CFG" | tail -1)
+    [ "$now" = "$v" ] || differ+=("$kv")
+  done < <(snapper_policy)
+  [ ${#differ[@]} -gt 0 ] || return 0
+  printf '%s\n' "${differ[@]}"
+  [ "${1:-}" = --check ] && return 1
+  is_root || { echo "snapshots: tune needs root" >&2; return 1; }
+  snapper --no-dbus -c root set-config "${differ[@]}" && return 1 || return 3
+}
 setup() {
   local root=${1:-/} fs backend conf CH u units
   is_root || { echo "snapshots: setup needs root: run: sudo sunshine-snapshot setup" >&2; return 1; }
@@ -235,8 +264,8 @@ setup() {
         CH snapper --no-dbus -c root create-config / || { echo "snapshots: snapper create-config failed: restore points stay off" >&2; backend=none; }
       fi
       if [ "$backend" = snapper ]; then
-        CH snapper --no-dbus -c root set-config TIMELINE_CREATE=yes TIMELINE_CLEANUP=yes NUMBER_CLEANUP=yes NUMBER_LIMIT=8 NUMBER_LIMIT_IMPORTANT=4 \
-          TIMELINE_LIMIT_HOURLY=3 TIMELINE_LIMIT_DAILY=3 TIMELINE_LIMIT_WEEKLY=1 TIMELINE_LIMIT_MONTHLY=0 TIMELINE_LIMIT_YEARLY=0 SPACE_LIMIT=0.2 || true
+        # shellcheck disable=SC2046
+        CH snapper --no-dbus -c root set-config $(snapper_policy | tr '\n' ' ') || true
         CH systemctl enable snapper-timeline.timer snapper-cleanup.timer grub-btrfsd.service sunshine-first-snapshot.service >/dev/null 2>&1 || true
         local c=$root/etc/mkinitcpio.conf.d/sunshine.conf
         if [ -f "$c" ] && [ -e "$root/usr/lib/initcpio/install/grub-btrfs-overlayfs" ] && ! grep -q grub-btrfs-overlayfs "$c"; then
@@ -328,6 +357,7 @@ case "$cmd" in
     [ $# -eq 2 ] || { echo "usage: sunshine-snapshot changes A B"; exit 2; }; S status "$1..$2" ;;
   restore) need; if [ "$BACKEND" = snapper ]; then exec btrfs-assistant-launcher; else exec timeshift-launcher; fi ;;
   reconcile) reconcile ;;
+  tune) tune "${1:-}"; exit $? ;;
   setup) setup "${1:-/}" ;;
   hook|pre-hook) [ "$cmd" = pre-hook ] && set -- pre; hook "${1:-pre}" ;;
   timeline)
