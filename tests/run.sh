@@ -134,4 +134,4 @@ policy=$(SUNSHINE_ROOT="$W/root" bash -c ". <(sed -n '/^snapper_policy() {/,/^}/
 printf '%s' "$policy" | tr ' ' '\n' | sed 's/^\(.*\)=\(.*\)$/\1="\2"/' > "$W/root/etc/snapper/configs/root"
 FS=btrfs run tune --check >/dev/null; check "a system that follows the limits is left alone" [ $? = 0 ]
 
-echo "passed $pass, failed $fail"; [ $fail = 0 ]
+echo "passed $pass, failed $fail"; bash tests/rollback.sh && [ $fail = 0 ]

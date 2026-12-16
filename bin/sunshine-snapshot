@@ -7,6 +7,7 @@
 #   sunshine-snapshot delete ID           remove one (Snapper: number, Timeshift: name from the list)
 #   sunshine-snapshot changes A B         files changed between two points (Snapper only)
 #   sunshine-snapshot restore             open the graphical restore tool of the configured backend
+#   sunshine-snapshot rollback [ID]       without a desktop: make restore point ID (default: the one booted) the system (Snapper)
 #   sunshine-snapshot setup [ROOT]        detect the file system of ROOT (default /), configure the matching tool, write the backend setting
 #   sunshine-snapshot backend             print the configured backend (snapper, timeshift or none)
 #   sunshine-snapshot reconcile           fix a saved choice that cannot belong to this file system (also done before every update)
@@ -356,6 +357,7 @@ case "$cmd" in
   changes) need; [ "$BACKEND" = snapper ] || { echo "Comparing restore points needs Snapper."; exit 1; }
     [ $# -eq 2 ] || { echo "usage: sunshine-snapshot changes A B"; exit 2; }; S status "$1..$2" ;;
   restore) need; if [ "$BACKEND" = snapper ]; then exec btrfs-assistant-launcher; else exec timeshift-launcher; fi ;;
+  rollback) BACKEND=$BACKEND exec "$(dirname "$(readlink -f "$0")")/../lib/sunshine-snapshot/rollback" "$@" ;;
   reconcile) reconcile ;;
   tune) tune "${1:-}"; exit $? ;;
   setup) setup "${1:-/}" ;;
@@ -364,5 +366,5 @@ case "$cmd" in
     [ "$BACKEND" = timeshift ] || exit 0; why_not >/dev/null || exit 0
     c="Daily restore point"; [ -z "$(ts_names)" ] && c="Fresh install"
     T --create --comments "$c" --tags D ;;
-  *) sed -n 2,20p "$0"; exit 2 ;;
+  *) sed -n 2,21p "$0"; exit 2 ;;
 esac

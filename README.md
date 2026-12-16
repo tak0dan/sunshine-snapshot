@@ -9,6 +9,7 @@ by every hook and tool. Nothing guesses from the installed packages, and both ba
 ```
 sunshine-snapshot reconcile
 sunshine-snapshot status | check | list | create "text" | delete ID | changes A B | restore | backend
+sudo sunshine-snapshot rollback [ID]
 sudo sunshine-snapshot setup [ROOT]
 ```
 
@@ -34,6 +35,21 @@ Guarantees:
 
 `snapper`, `snap-pac`, `timeshift` and `btrfs-assistant` are optional dependencies on purpose: they are mainstream packages, owned and updated
 by pacman, and Sunshine does not replace them.
+
+## When the desktop is broken
+
+From a terminal (Ctrl+Alt+F3), or after starting a restore point from the boot menu:
+
+```
+sudo sunshine-snapshot rollback        # the restore point this start came from
+sudo sunshine-snapshot rollback 12     # or any other one (sudo snapper -c root list)
+```
+
+Snapper on btrfs with the `@` layout only. The restore point is copied, the subvolumes inside `@` (`.snapshots` among them) move into
+the copy, and the copy is exchanged with `@` in one rename. The system from before stays as `@_backup_<year><day><month><time>`; delete it
+yourself once you are satisfied. A pending boot guard try is switched off. A run that was cut off is repaired by the next `rollback ID`.
+It refuses the live medium, a separate `/boot`, `/` mounted by `subvolid=`, and any directory in the way that is not empty.
+`lib/sunshine-snapshot/rollback` is adapted from Garuda's snapper-tools (Copyright (C) the Garuda Linux developers) and is GPL-3.0-only.
 
 Tests (no root needed, nothing outside a temporary directory is touched): `tests/run.sh`
 

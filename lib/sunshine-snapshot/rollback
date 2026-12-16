@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+# Copyright (C) the Garuda Linux developers
+# SPDX-License-Identifier: GPL-3.0-only
+# Adapted from garuda-linux/applications/snapper-tools@8eb3099f331ea9cbc7eaa588021f58f85c8d54d4 backend.cpp,
+# modified for SunshineOS 2026-12-17
+#
+# Run through `sunshine-snapshot rollback [ID]`; `rollback --booted` prints the number of the restore point this start came from.
+#
+# Make a writable copy of the restore point, move the subvolumes inside @ (.snapshots first of all) into the copy, and exchange the copy
+# with @ in one rename. The system that was @ is kept as @_backup_<date>. Nothing that holds data is ever deleted.
+# Until the exchange the copy is called @_restore_<date>. If the run is cut off (power, kill -9), the next one finds it there and puts
+# the subvolumes back into @ before doing anything else.
+set -u
+R=${SUNSHINE_ROOT:-}                       # test seam: a fake root; empty on a real system
+ENV=$R/boot/efi/sunshine/bootstate         # state of sunshine-bootguard
+TOP=
+
+say() { echo "rollback: $*"; }
+die() { echo "rollback: $*" >&2; exit 1; }
+
+booted_id() {
+  local word flags=
+  for word in $(tr -d "\"'" < "$R/proc/cmdline"); do [[ $word != rootflags=* ]] || flags=${word#rootflags=}; done
+  [[ ,$flags, =~ ,subvol=/?@/\.snapshots/([0-9]+)/snapshot, ]] && echo "${BASH_REMATCH[1]}"
+}
+# / is an overlay when a read-only restore point was started, so the device then comes from root= on the kernel command line
+root_device() {
+  local dev="" word
+  if [ "$(findmnt -no FSTYPE / 2>/dev/null)" = btrfs ]; then dev=$(findmnt -no SOURCE / | head -1); dev=${dev%%\[*}
+  else
+    for word in $(tr -d "\"'" < "$R/proc/cmdline"); do [[ $word != root=* ]] || dev=${word#root=}; done
+    case "$dev" in UUID=*|LABEL=*|PARTUUID=*|PARTLABEL=*) dev=$(findfs "$dev") || return 1 ;; /dev/*) ;; *) return 1 ;; esac
+  fi
+  [ "$(blkid -o value -s TYPE "$dev" 2>/dev/null)" = btrfs ] && echo "$dev"
+}
+unmount_top() {
+  [ -n "$TOP" ] || return 0
+  umount "$TOP" 2>/dev/null || umount -l "$TOP" 2>/dev/null
+  # rmdir only: never recurse into a mount
+  rmdir "${TOP:?}" 2>/dev/null || say "could not release $TOP; it goes away with the next restart"
+  TOP=
+}
+mount_top() {
+  mkdir -p "$R/run" && TOP=$(mktemp -d "$R/run/sunshine-rollback.XXXXXX") || die "cannot create a directory in /run"
+  trap unmount_top EXIT
+  mount -o subvolid=5 "$1" "$TOP" || die "cannot mount the top of the btrfs file system; nothing was restored"
+}
+is_subvolume() { [ ! -L "$1" ] && btrfs subvolume show "$1" >/dev/null 2>&1; }
+# the subvolumes directly inside SUBVOL, as paths relative to it
+children() {
+  local out line
+  out=$(btrfs subvolume list -o "${TOP:?}/$1") || return 1
+  while IFS= read -r line; do
+    line=${line#* path }; line=${line#<FS_TREE>/}
+    [[ $line != "$1"/* ]] || echo "${line#"$1"/}"
+  done <<<"$out"
+}
+# give_back COPY REL...: subvolumes that were moved into the copy go back into @
+give_back() {
+  local from=$1 rel dst rc=0; shift
+  for rel in "$@"; do
+    [ -e "${TOP:?}/$from/$rel" ] || continue
+    dst=${TOP:?}/@/${rel:?}
+    [ ! -d "$dst" ] || is_subvolume "$dst" || rmdir "${dst:?}" 2>/dev/null     # an empty placeholder only
+    if [ ! -e "$dst" ] && [ ! -L "$dst" ] && mkdir -p "$(dirname "$dst")" && mv --no-copy -T "$TOP/$from/$rel" "$dst"; then continue; fi
+    say "could not put $rel back: it is safe in the subvolume $from/$rel; move it to @/$rel" >&2; rc=1
+  done
+  return $rc
+}
+# a run that was cut off may have left subvolumes of @ in its unfinished copy
+recover() {
+  local d list rels
+  for d in "${TOP:?}"/@_restore_*; do
+    [ -d "$d" ] || continue
+    list=$(children "${d##*/}") || die "cannot look into ${d##*/}, left by an earlier run; nothing was restored"
+    [ -n "$list" ] || continue
+    say "an earlier rollback was cut off: putting back what it had moved"
+    mapfile -t rels <<<"$list"
+    give_back "${d##*/}" "${rels[@]}" || die "@ could not be repaired; nothing was restored"
+  done
+}
+# everything that can be known to fail is found before the first move
+preflight() { # copy rel...
+  local copy=$1 rel dst base; shift
+  base=$(realpath -e -- "$TOP/$copy") || return 1
+  for rel in "$@"; do
+    dst=$TOP/$copy/$rel
+    case "$(realpath -m -- "$(dirname "$dst")")/" in "$base"/*) ;; *) say "$rel would end up outside the copy (a link in the restore point)" >&2; return 1 ;; esac
+    [ -e "$dst" ] || [ -L "$dst" ] || continue
+    if [ -L "$dst" ] || [ ! -d "$dst" ] || [ -n "$(ls -A -- "$dst")" ]; then say "$rel in the restore point is not empty, and nothing is deleted" >&2; return 1; fi
+  done
+}
+# The boot guard would otherwise bring back its own copy over the restored system after three starts
+guard_state() { [ ! -f "$ENV" ] || grub-editenv "$ENV" list | sed -n 's/^sun_state=//p'; }
+guard_set() { grub-editenv "$ENV" set "sun_state=$1" && sync -f "$ENV"; }
+guard_check() {
+  [ ! -x "$R/etc/grub.d/15_sunshine_bootguard" ] || [ -f "$ENV" ] ||
+    die "the boot guard is on but its state on /boot/efi cannot be read: mount it first (sudo mount /boot/efi)"
+  [ "$(guard_state)" != swapping ] || die "the boot guard is in the middle of its own rollback: run sudo sunshine-bootguard confirm first"
+}
+
+abort() { # message
+  trap '' INT TERM HUP QUIT
+  [ -z "$GUARD_WAS" ] || guard_set "$GUARD_WAS" || say "the boot guard stays switched off for this update" >&2
+  if give_back "$COPY" "${MOVE[@]}"; then
+    echo "rollback: $1. Nothing was restored; the system is as it was." >&2
+    echo "rollback: the unused copy is the subvolume $COPY, at the top of the btrfs file system." >&2
+  else
+    echo "rollback: $1. Nothing was restored." >&2
+  fi
+  exit 1
+}
+
+rollback() {
+  local id=${1:-} dev stamp backup answer list description rel source
+  [ "${SUNSHINE_EUID:-$([ -n "$R" ] && echo 0 || id -u)}" -eq 0 ] || die "run: sudo sunshine-snapshot rollback${id:+ $id}"
+  [ ! -e "$R/run/archiso" ] || die "this is the live medium: use \"Repair an installed system\" instead"
+  [ "${BACKEND:-}" = snapper ] || die "only restore points made by Snapper (btrfs) can be restored here; this system uses '${BACKEND:-nothing}'"
+  [ -n "$id" ] || id=$(booted_id) || die "this system was not started from a snapshot: say which one (sudo sunshine-snapshot rollback ID)"
+  [[ $id =~ ^[1-9][0-9]*$ ]] || die "not a snapshot number: $id"
+  ! pidof pacman >/dev/null 2>&1 || die "pacman is running: wait until it has finished"
+  mkdir -p "$R/run" && exec 9>"$R/run/sunshine-rollback.lock" && flock -n 9 || die "another rollback is running"
+  dev=$(root_device) || die "cannot find a btrfs file system behind this system"
+  trap '' PIPE
+  mount_top "$dev"
+  is_subvolume "$TOP/@" || die "there is no subvolume @ on this btrfs file system: this layout is not supported; nothing was restored"
+  recover
+  source=$TOP/@/.snapshots/$id/snapshot
+  is_subvolume "$TOP/@/.snapshots" || die "@/.snapshots is not a subvolume: this layout is not supported"
+  is_subvolume "$source" || die "there is no restore point $id (see: sudo snapper -c root list)"
+  ! awk '$1 !~ /^#/ && $2 == "/" && $4 ~ /(^|,)subvolid=/ {f=1} END {exit !f}' "$source/etc/fstab" 2>/dev/null ||
+    die "its /etc/fstab mounts / by subvolid=, which would still start the old system; change that to subvol=/@"
+  ! awk '$1 !~ /^#/ && $2 == "/boot" {f=1} END {exit !f}' "$source/etc/fstab" 2>/dev/null ||
+    die "it has a separate /boot partition: the kernel would not go back with the system"
+  guard_check
+
+  description=$(sed -n 's|.*<description>\(.*\)</description>.*|\1|p' "$TOP/@/.snapshots/$id/info.xml" 2>/dev/null | head -1)
+  say "restore point $id${description:+ ($description)} becomes the system. The system as it is now is kept, /home is not touched."
+  printf 'Type yes to go on: '; read -r answer || answer=
+  [ "$answer" = yes ] || die "nothing was changed"
+
+  stamp=$(date +%Y%d%m%H%M%S%3N); COPY=@_restore_$stamp; backup=@_backup_$stamp; GUARD_WAS=
+  [ ! -e "$TOP/$COPY" ] && [ ! -e "$TOP/$backup" ] || die "$COPY or $backup exists already; nothing was restored"
+  btrfs subvolume snapshot "$source" "$TOP/$COPY" >/dev/null || die "could not copy the restore point; nothing was restored"
+  list=$(children @) || die "cannot list the subvolumes inside @; nothing was restored (the unused copy is $COPY)"
+  MOVE=(); [ -z "$list" ] || mapfile -t MOVE <<<"$list"
+  preflight "$COPY" "${MOVE[@]}" || die "nothing was restored (the unused copy is $COPY)"
+
+  trap 'abort "interrupted"' INT TERM HUP QUIT
+  # a restore point taken during an update carries the pacman lock, and one taken during a boot guard rollback its mark
+  rm -f -- "${TOP:?}/${COPY:?}/var/lib/pacman/db.lck" "${TOP:?}/${COPY:?}/etc/sunshine/bootguard-restored" || abort "cannot write into the copy"
+  for rel in "${MOVE[@]}"; do
+    [ -e "$TOP/@/$rel" ] || [ ! -e "$TOP/$COPY/$rel" ] || continue     # it went along with the subvolume around it
+    [ ! -d "$TOP/$COPY/$rel" ] || rmdir "${TOP:?}/${COPY:?}/${rel:?}" || abort "could not make room for $rel"
+    mkdir -p "$(dirname "$TOP/$COPY/$rel")" && mv --no-copy -T "${TOP:?}/@/${rel:?}" "$TOP/$COPY/$rel" || abort "could not move the subvolume $rel"
+  done
+  case "$(guard_state)" in
+    armed|try[123]|rollback) GUARD_WAS=$(guard_state); guard_set good || abort "the boot guard could not be told to stand down" ;;
+  esac
+  trap '' INT TERM HUP QUIT
+  mv --exchange --no-copy -T "${TOP:?}/${COPY:?}" "$TOP/@" || abort "could not exchange the copy with @"
+
+  # restored: nothing below undoes it
+  if mv --no-copy -T "${TOP:?}/${COPY:?}" "$TOP/$backup"; then say "done. The system from before is kept in the subvolume $backup."
+  else say "done. The system from before is kept in the subvolume $COPY."; backup=$COPY; fi
+  sync -f "$TOP" || say "could not flush to disk: restart normally, do not switch the computer off"
+  local modules=boot/grub/x86_64-efi/normal.mod
+  [ ! -e "$TOP/$backup/$modules" ] || cmp -s "$TOP/@/$modules" "$TOP/$backup/$modules" ||
+    say "GRUB differs in this restore point. If the next start stops in GRUB, use the live medium's \"Repair an installed system\"."
+  unmount_top
+  trap - INT TERM HUP QUIT
+  printf 'Restart now to use the restored system? [y/N] '; read -r answer || answer=
+  case "$answer" in y|Y|yes) systemctl reboot ;; *) echo; say "restart before doing anything else: what you change now stays in the old system." ;; esac
+}
+
+case "${1:-}" in
+  --booted) booted_id ;;
+  *) rollback "$@" ;;
+esac
