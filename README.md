@@ -49,6 +49,7 @@ Snapper on btrfs with the `@` layout only. The restore point is copied, the subv
 the copy, and the copy is exchanged with `@` in one rename. The system from before stays as `@_backup_<year><day><month><time>`; delete it
 yourself once you are satisfied. A pending boot guard try is switched off. A run that was cut off is repaired by the next `rollback ID`.
 It refuses the live medium, a separate `/boot`, `/` mounted by `subvolid=`, and any directory in the way that is not empty.
+After starting a restore point, a notification says which one it is and how to keep it.
 `lib/sunshine-snapshot/rollback` is adapted from Garuda's snapper-tools (Copyright (C) the Garuda Linux developers) and is GPL-3.0-only.
 
 Tests (no root needed, nothing outside a temporary directory is touched): `tests/run.sh`

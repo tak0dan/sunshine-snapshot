@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Sunshine OS restore point notice
+Exec=/usr/bin/sunshine-snapshot-notice
+NoDisplay=true

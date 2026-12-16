@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# `rollback` against a fake btrfs top level made of plain directories: a directory with a .subvol file is a
+# `rollback` and the snapshot login notice against a fake btrfs top level made of plain directories: a directory with a .subvol file is a
 # subvolume. No root, nothing outside temporary directories. Failures are injected with: inject TOOL "text in its arguments" [kill-signal]
-cd "$(dirname "$0")/.."; S=$PWD/bin/sunshine-snapshot; pass=0; fail=0
+cd "$(dirname "$0")/.."; S=$PWD/bin/sunshine-snapshot; N=$PWD/bin/sunshine-snapshot-notice; pass=0; fail=0
 ok() { pass=$((pass+1)); }; no() { fail=$((fail+1)); echo "FAIL: $1"; [ -z "${V:-}" ] || cat "$W/out"; }
 check() { local name=$1; shift; if "$@" >/dev/null 2>&1; then ok; else no "$name"; fi; }
 ALL=()
@@ -174,6 +174,11 @@ new; guard armed; rm "$R/boot/efi/sunshine/bootstate"; refuses "boot guard on, E
 
 new; rb 5; check "asks to restart, no by default" bash -c "! grep -q 'systemctl reboot' $W/log"
 new; ANSWER='yes\ny\n' rb 5; check "restarts when told to" grep -qx 'systemctl reboot' "$W/log"
+
+notice() { SUNSHINE_ROOT=$R PATH=$W/bin:$PATH "$N" >"$W/out" 2>&1; }
+new; notice; check "notice: silent on a normal boot" bash -c "! grep -q notify-send $W/log"
+new; booted /dev/mapper/sunroot 'subvol=@/.snapshots/5/snapshot'; notice
+check "notice: one notification with number and command" bash -c "[ \$(grep -c ^notify-send $W/log) = 1 ] && grep -q 'restore point 5' $W/log && grep -q 'sudo sunshine-snapshot rollback' $W/log"
 
 for d in "${ALL[@]}"; do rm -rf -- "${d:?}"; done
 echo "rollback: passed $pass, failed $fail"; [ $fail = 0 ]

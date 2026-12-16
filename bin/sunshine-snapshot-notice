@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Login notice: with a restore point started from the boot menu the desktop looks normal, but what is changed there is lost.
+R=${SUNSHINE_ROOT:-}
+[ ! -e "$R/run/archiso" ] || exit 0
+id=$("$(dirname "$(readlink -f "$0")")/../lib/sunshine-snapshot/rollback" --booted) || exit 0
+notify-send -a "Sunshine OS" -i dialog-warning -u critical "You started restore point $id" \
+  "Changes made now may be lost at the next restart. To keep this state, run in a terminal: sudo sunshine-snapshot rollback"
