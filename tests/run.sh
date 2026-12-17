@@ -14,6 +14,7 @@ S
 #!/bin/sh
 echo "timeshift \$*" >> $W/log
 [ -f $W/fail ] && exit 1
+[ -f $W/nosnap ] && case "\$*" in *--list*) exit 0;; esac
 case "\$*" in *--list*) printf '0 > 2026-01-01_10-00-00 O Before update (pacman)\n1 > 2026-01-02_10-00-00 O Before update (pacman)\n2 > 2026-01-03_10-00-00 O Before update (pacman)\n3 > 2026-01-04_10-00-00 O Before update (pacman)\n';; esac
 S
   for f in systemctl grub-mkconfig chroot blkid btrfs mount pkexec sudo btrfs-assistant-launcher; do printf '#!/bin/sh\necho "%s $*" >> %s\n' "$f" "$W/log" > "$W/bin/$f"; done   # never reach the real ones
@@ -35,6 +36,13 @@ check "keeps 3, prunes oldest" bash -c "grep -q -- '--delete --snapshot 2026-01-
 : > "$W/fail"; run hook pre; check "warn: failure does not stop pacman" [ $? = 0 ]; check "warn: says NOT made" grep -q 'NOT made' "$W/out"
 sed -i 's/ON_FAILURE=warn/ON_FAILURE=abort/' "$W/root/etc/sunshine/snapshots.conf"; run hook pre; check "abort: failure stops pacman" [ $? = 1 ]
 check "failure never claims success" bash -c "! grep -q 'Restore point created' $W/out"
+
+# research/330 B4: the first restore point on ext4 is a full copy: not while pacman waits
+new; run setup; : > "$W/nosnap"; : > "$W/log"; run hook pre
+check "first copy not made at update time" bash -c "! grep -q -- '--create' $W/log"; check "says why" grep -q 'daily point' "$W/out"; check "update goes on" [ $? = 0 ]
+: > "$W/log"; SUNSHINE_FULL_COPY=yes run hook pre; check "full copy on request" grep -q -- '--create' "$W/log"
+: > "$W/log"; SUNSHINE_COPY_USED=900 SUNSHINE_COPY_AVAIL=1000 run timeline; check "timeline refuses a copy over a third of the free space" bash -c "! grep -q -- '--create' $W/log"
+: > "$W/log"; SUNSHINE_COPY_USED=100 SUNSHINE_COPY_AVAIL=1000 run timeline; check "timeline makes a copy that fits" grep -q -- '--create' "$W/log"
 
 new; run hook pre; check "unconfigured hook is silent" bash -c "[ ! -s $W/out ]"; check "unconfigured hook calls nothing" bash -c "[ ! -s $W/log ]"
 run check; check "unconfigured check = 3" [ $? = 3 ]
