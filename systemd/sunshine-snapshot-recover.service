@@ -1,0 +1,9 @@
+[Unit]
+Description=Sunshine OS: repair a rollback that was cut off
+After=local-fs.target
+Before=sunshine-bootguard.service
+ConditionPathExists=!/run/archiso
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/sunshine-snapshot/rollback --recover
