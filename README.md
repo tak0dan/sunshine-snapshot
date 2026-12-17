@@ -46,9 +46,13 @@ sudo sunshine-snapshot rollback 12     # or any other one (sudo snapper -c root 
 ```
 
 Snapper on btrfs with the `@` layout only. The restore point is copied, the subvolumes inside `@` (`.snapshots` among them) move into
-the copy, and the copy is exchanged with `@` in one rename. The system from before stays as `@_backup_<year><day><month><time>`; delete it
-yourself once you are satisfied. A pending boot guard try is switched off. A run that was cut off is repaired by the next `rollback ID`.
-It refuses the live medium, a separate `/boot`, `/` mounted by `subvolid=`, and any directory in the way that is not empty.
+the copy, and the copy is exchanged with `@` in one rename. The system from before stays as `@_backup_<year><month><day><time>`; delete it
+yourself once you are satisfied. A pending boot guard try is switched off, and pacman's database is locked until the exchange is done.
+When GRUB's modules differ in the restore point, GRUB is reinstalled from it (UEFI and BIOS). A `subvolid=` next to `subvol=/@` on the `/`
+line of its `fstab` is dropped from the copy. A run that was cut off is repaired at the next boot (`sunshine-snapshot-recover.service`)
+or by the next `rollback ID`.
+It refuses the live medium, a restore point without `fstab`, systemd, kernel and initramfs, a separate `/boot`, `/` mounted by `subvolid=`
+alone, a GRUB it could not reinstall, and any directory in the way that is not empty.
 After starting a restore point, a notification says which one it is and how to keep it.
 `lib/sunshine-snapshot/rollback` is adapted from Garuda's snapper-tools (Copyright (C) the Garuda Linux developers) and is GPL-3.0-only.
 
