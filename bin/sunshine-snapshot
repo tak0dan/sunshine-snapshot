@@ -316,12 +316,15 @@ fail_hook() { # message
 }
 snappac_present() { [ -e "$R/usr/share/libalpm/hooks/05-snap-pac-pre.hook" ]; }
 hook() { # pre|post
-  local phase=${1:-pre} r
+  local phase=${1:-pre} r session
   [ -e "$LIVE_MARK" ] && exit 0
   if [ "$phase" = pre ]; then rm -f "$R/run/sunshine/snapper-pre"; reconcile || true; fi
   [ "$PRE_UPDATE" = yes ] || exit 0
   case "$BACKEND" in none|'') exit 0;; esac       # nothing configured: stay silent, claim nothing
   r=$(why_not) || fail_hook "$r"
+  # sunshine-update marks its run (SUNSHINE_ONE_RESTORE_POINT): the packages it builds and installs one by one share the first restore point
+  session=$R/run/sunshine/restore-point-session
+  if [ "$phase" = pre ] && [ -n "${SUNSHINE_ONE_RESTORE_POINT:-}" ] && [ -e "$session" ]; then exit 0; fi
   case "$BACKEND" in
     snapper)
       snappac_present && exit 0                    # snap-pac makes the paired pre/post points; never make a second set
@@ -337,6 +340,7 @@ hook() { # pre|post
       echo "Making a restore point before the update (the first one can take a few minutes)..."
       T --create --comments "Before update (pacman)" --tags O >/dev/null 2>&1 || fail_hook "timeshift could not create a snapshot"
       echo "Restore point created."
+      [ -z "${SUNSHINE_ONE_RESTORE_POINT:-}" ] || { mkdir -p "${session%/*}"; : > "$session"; }
       SU timeshift --list --scripted 2>/dev/null | grep 'Before update (pacman)' | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2}' | sort | head -n "-$KEEP_PRE" |
         while read -r old; do T --delete --snapshot "$old" >/dev/null 2>&1 || echo "old restore point $old could not be removed" >&2; done ;;
   esac

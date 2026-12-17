@@ -134,4 +134,10 @@ policy=$(SUNSHINE_ROOT="$W/root" bash -c ". <(sed -n '/^snapper_policy() {/,/^}/
 printf '%s' "$policy" | tr ' ' '\n' | sed 's/^\(.*\)=\(.*\)$/\1="\2"/' > "$W/root/etc/snapper/configs/root"
 FS=btrfs run tune --check >/dev/null; check "a system that follows the limits is left alone" [ $? = 0 ]
 
+# one restore point per update run (research/300 B6): the update marks its session, later transactions of the same run add none
+new; run setup; : > "$W/log"; SUNSHINE_ONE_RESTORE_POINT=1 run hook pre; check "session: first transaction makes the point" grep -q -- '--create' "$W/log"
+: > "$W/log"; SUNSHINE_ONE_RESTORE_POINT=1 run hook pre; check "session: the next transactions make none" bash -c "! grep -q -- '--create' $W/log"
+rm -f "$W/root/run/sunshine/restore-point-session"; : > "$W/log"; run hook pre; check "no session: every transaction still makes its point" grep -q -- '--create' "$W/log"
+: > "$W/log"; run hook pre; check "no session variable: never skipped" grep -q -- '--create' "$W/log"
+
 echo "passed $pass, failed $fail"; bash tests/rollback.sh && [ $fail = 0 ]
