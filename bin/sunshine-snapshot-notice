@@ -3,5 +3,8 @@
 R=${SUNSHINE_ROOT:-}
 [ ! -e "$R/run/archiso" ] || exit 0
 id=$("$(dirname "$(readlink -f "$0")")/../lib/sunshine-snapshot/rollback" --booted) || exit 0
+# once per login: XDG autostart and a compositor may both start this
+seen=${XDG_RUNTIME_DIR:+$XDG_RUNTIME_DIR/sunshine-snapshot-notice}
+[ -z "$seen" ] || mkdir "$seen" 2>/dev/null || exit 0
 notify-send -a "Sunshine OS" -i dialog-warning -u critical "You started restore point $id" \
-  "Changes made now may be lost at the next restart. To keep this state, run in a terminal: sudo sunshine-snapshot rollback"
+  "Changes made now may be lost at the next restart. To keep this state, run in a terminal: sudo sunshine-snapshot rollback" || { [ -z "$seen" ] || rmdir "$seen"; exit 1; }
