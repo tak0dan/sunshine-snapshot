@@ -14,7 +14,7 @@ S
 #!/bin/sh
 echo "timeshift \$*" >> $W/log
 [ -f $W/fail ] && exit 1
-[ -f $W/nosnap ] && case "\$*" in *--list*) exit 0;; esac
+[ -f $W/nosnap ] && case "\$*" in *--list*) exit 1;; esac
 case "\$*" in *--list*) printf '0 > 2026-01-01_10-00-00 O Before update (pacman)\n1 > 2026-01-02_10-00-00 O Before update (pacman)\n2 > 2026-01-03_10-00-00 O Before update (pacman)\n3 > 2026-01-04_10-00-00 O Before update (pacman)\n';; esac
 S
   for f in systemctl grub-mkconfig chroot blkid btrfs mount pkexec sudo btrfs-assistant-launcher; do printf '#!/bin/sh\necho "%s $*" >> %s\n' "$f" "$W/log" > "$W/bin/$f"; done   # never reach the real ones
@@ -33,7 +33,7 @@ new; run setup; check "ext4 -> timeshift" grep -qx BACKEND=timeshift "$W/root/et
 check "snap-pac disabled on timeshift" grep -q 'snapshot = False' "$W/root/etc/snap-pac.ini"
 : > "$W/log"; run hook pre; check "timeshift pre made" grep -q -- '--create' "$W/log"; check "snapper never used on timeshift" bash -c "! grep -q '^snapper ' $W/log"
 check "keeps 3, prunes oldest" bash -c "grep -q -- '--delete --snapshot 2026-01-01_10-00-00' $W/log && ! grep -q -- '--delete --snapshot 2026-01-02' $W/log"
-: > "$W/fail"; run hook pre; check "warn: failure does not stop pacman" [ $? = 0 ]; check "warn: says NOT made" grep -q 'NOT made' "$W/out"
+mkdir -p "$W/root/timeshift/snapshots/2026-01-01_10-00-00"; : > "$W/fail"; run hook pre; check "warn: failure does not stop pacman" [ $? = 0 ]; check "warn: says NOT made" grep -q 'NOT made' "$W/out"
 sed -i 's/ON_FAILURE=warn/ON_FAILURE=abort/' "$W/root/etc/sunshine/snapshots.conf"; run hook pre; check "abort: failure stops pacman" [ $? = 1 ]
 check "failure never claims success" bash -c "! grep -q 'Restore point created' $W/out"
 

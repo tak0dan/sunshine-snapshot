@@ -317,9 +317,14 @@ fail_hook() { # message
 # Timeshift's first point on ext4 is a full rsync copy of the system (11.8 GB on a fresh install, research/330 B4); the next ones share the unchanged
 # files by hard links and cost little. The first copy is never made while pacman waits for it: the update goes on (a notice says so) and the
 # daily point makes it later, only when the copy needs at most a third of the free space. SUNSHINE_FULL_COPY=yes (or a manual `create`) copies at once.
+# "No restore point yet", decided from the folder Timeshift writes to (its --list exits non-zero on a system it has not run on yet: research/360 B1)
+no_points() {
+  local d=$R/timeshift/snapshots
+  [ -z "$(ls -A "$d" 2>/dev/null)" ] && [ -z "$(ts_names)" ]
+}
 first_copy_too_big() {
   [ -n "${SUNSHINE_FULL_COPY:-}" ] && return 1
-  [ -n "$(ts_names)" ] && return 1
+  no_points || return 1
   local used avail
   read -r used avail < <(df -B1 --output=used,avail "${R:-/}" 2>/dev/null | tail -n1)
   used=${SUNSHINE_COPY_USED:-$used}; avail=${SUNSHINE_COPY_AVAIL:-$avail}
@@ -349,8 +354,8 @@ hook() { # pre|post
       fi ;;
     timeshift)
       [ "$phase" = pre ] || exit 0
-      if [ -z "${SUNSHINE_FULL_COPY:-}" ] && SU timeshift --list --scripted >/dev/null 2>&1 && [ -z "$(ts_names)" ]; then
-        echo "No restore point before this update: the first one is a full copy of the system and is made by the daily point instead (or now: sudo sunshine-snapshot create)." >&2
+      if [ -z "${SUNSHINE_FULL_COPY:-}" ] && no_points; then
+        echo "NOTE: no restore point before this update. The first one is a full copy of the whole system (about 12 GB, minutes of copying), so it is made later by the daily point, or now with: sudo sunshine-snapshot create. If this update breaks the system there is nothing to go back to until then." >&2
         exit 0
       fi
       echo "Making a restore point before the update..."
